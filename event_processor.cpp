@@ -22,30 +22,35 @@ SecurityEvent EventProcessor::processEvent(SecurityEvent& base_event,
                                           const string& agent_id) {
     SecurityEvent event = base_event;
     
-    // 1. Устанавливаем timestamp в правильном формате
-    auto now = chrono::system_clock::now();
-    auto time_t_now = chrono::system_clock::to_time_t(now);
-    stringstream ss;
-    ss << put_time(gmtime(&time_t_now), "%Y-%m-%dT%H:%M:%SZ");
-    event.timestamp = ss.str();
+    // Устанавливаем timestamp в правильном формате, если он отсутствует
+    if (event.timestamp.empty()) {
+        auto now = chrono::system_clock::now();
+        auto time_t_now = chrono::system_clock::to_time_t(now);
+        stringstream ss;
+        ss << put_time(gmtime(&time_t_now), "%Y-%m-%dT%H:%M:%SZ");
+        event.timestamp = ss.str();
+    }
     
-    // 2. Извлекаем пользователя
-    if (event.user.empty() || event.user == "unknown") {
+    // Извлекаем и корректируем пользователя, если отсутствует или неверный
+    if (event.user.empty() || event.user == "unknown" || isTimestampOrInvalidUsername(event.user)) {
         string extracted_user = extractUser(log_line);
-        if (!extracted_user.empty()) {
+        if (!extracted_user.empty() && extracted_user != "unknown" && 
+            !isTimestampOrInvalidUsername(extracted_user)) {
             event.user = extracted_user;
         }
     }
     
-    // 3. Извлекаем процесс
-    if (event.process.empty() || event.process == "unknown") {
+    // Извлекаем и корректируем процесс, если отсутствует или неверный
+    if (event.process.empty() || event.process == "unknown" || 
+        isTimestampOrInvalidUsername(event.process)) {
         string extracted_process = extractProcess(log_line);
-        if (!extracted_process.empty()) {
+        if (!extracted_process.empty() && extracted_process != "unknown" && 
+            !isTimestampOrInvalidUsername(extracted_process)) {
             event.process = extracted_process;
         }
     }
     
-    // 4. Извлекаем команду
+    // Извлекаем команду, если отсутствует
     if (event.command.empty()) {
         string extracted_command = extractCommand(log_line);
         if (!extracted_command.empty()) {
@@ -78,8 +83,6 @@ SecurityEvent EventProcessor::processLogLine(const string& source,
         return event;
     }
     
-    event.agent_id = agent_id;
-
     cout << "\n[PROCESS_LOG] ==================================" << endl;
     cout << "[PROCESS_LOG] Source: " << source << endl;
     cout << "[PROCESS_LOG] Line: " << log_line.substr(0, 150) << endl;
@@ -96,7 +99,7 @@ SecurityEvent EventProcessor::processLogLine(const string& source,
     gethostname(hostname, sizeof(hostname));
     event.hostname = hostname;
 
-    // ВСЕГДА генерируем timestamp ПРИ ОБРАБОТКЕ
+    // Генерируем timestamp ПРИ ОБРАБОТКЕ
     auto now = chrono::system_clock::now();
     auto time_t_now = chrono::system_clock::to_time_t(now);
     stringstream ss;
@@ -115,34 +118,56 @@ SecurityEvent EventProcessor::processLogLine(const string& source,
         processBashHistoryDetails(log_line, event, username);
     }
 
-    // Если не определились поля - устанавливаем по умолчанию
+    // Централизованная обработка полей с приоритетами и проверками
+    // 1. Определяем тип события, если не установлен
     if (event.event_type.empty()) {
         event.event_type = determineEventType(source, log_line);
     }
 
+    // 2. Определяем критичность, если не установлена
     if (event.severity.empty()) {
         event.severity = determineSeverity(event.event_type, log_line);
     }
 
-    // ИСПРАВЛЕНИЕ: Проверяем и корректируем user
-    if (event.user.empty() || event.user == "unknown") {
-        event.user = extractUser(log_line);
-    } else {
-        // Проверяем существующего user на корректность
-        string checked_user = validateAndFixUsername(event.user, log_line);
-        if (checked_user != event.user) {
-            cout << "[PROCESS_LOG] Corrected username from '" << event.user 
-                 << "' to '" << checked_user << "'" << endl;
-            event.user = checked_user;
+    // 3. Проверяем и корректируем пользователя
+    if (event.user.empty() || event.user == "unknown" || isTimestampOrInvalidUsername(event.user)) {
+        string extracted_user = extractUser(log_line);
+        if (!extracted_user.empty() && extracted_user != "unknown" && 
+            !isTimestampOrInvalidUsername(extracted_user)) {
+            event.user = extracted_user;
+        } else {
+            // Пробуем проверить и исправить существующего пользователя
+            string checked_user = validateAndFixUsername(event.user, log_line);
+            if (checked_user != event.user && !isTimestampOrInvalidUsername(checked_user)) {
+                cout << "[PROCESS_LOG] Corrected username from '" << event.user 
+                     << "' to '" << checked_user << "'" << endl;
+                event.user = checked_user;
+            } else if (event.user.empty() || event.user == "unknown") {
+                event.user = "unknown";
+            }
         }
     }
 
-    if (event.process.empty() || event.process == "unknown") {
-        event.process = extractProcess(log_line);
+    // 4. Проверяем и корректируем процесс
+    if (event.process.empty() || event.process == "unknown" || 
+        isTimestampOrInvalidUsername(event.process)) {
+        string extracted_process = extractProcess(log_line);
+        if (!extracted_process.empty() && extracted_process != "unknown" && 
+            !isTimestampOrInvalidUsername(extracted_process)) {
+            event.process = extracted_process;
+        } else {
+            event.process = "unknown";
+        }
     }
 
+    // 5. Проверяем и устанавливаем команду
     if (event.command.empty()) {
-        event.command = extractCommand(log_line);
+        string extracted_command = extractCommand(log_line);
+        if (!extracted_command.empty()) {
+            event.command = extracted_command;
+        } else {
+            event.command = "";
+        }
     }
 
     return event;
@@ -688,29 +713,32 @@ void EventProcessor::processBashHistoryDetails(const string& log_line,
         return;
     }
 
-    // Устанавливаем только если еще не установлено
-    if (event.user.empty() || event.user == "unknown") {
-        // ИСПРАВЛЕНИЕ: Проверяем предоставленное имя пользователя
+    // Устанавливаем пользователя только если еще не установлен или неправильный
+    if (event.user.empty() || event.user == "unknown" || isTimestampOrInvalidUsername(event.user)) {
+        // Проверяем предоставленное имя пользователя
         if (!username.empty() && username != "unknown" && 
             !isTimestampOrInvalidUsername(username)) {
             event.user = username;
-        } else {
-            event.user = "bash_user";
         }
+        // Не устанавливаем "bash_user" по умолчанию, пусть обработчик решает
     }
 
+    // Устанавливаем тип события только если не установлен
     if (event.event_type.empty()) {
         event.event_type = "shell_command";
     }
 
+    // Устанавливаем критичность только если не установлена
     if (event.severity.empty()) {
         event.severity = determineSeverity("shell_command", log_line);
     }
 
-    if (event.process.empty() || event.process == "unknown") {
+    // Устанавливаем процесс только если не установлен или неправильный
+    if (event.process.empty() || event.process == "unknown" || isTimestampOrInvalidUsername(event.process)) {
         event.process = "bash";
     }
 
+    // Устанавливаем команду только если не установлена
     if (event.command.empty()) {
         event.command = log_line;
     }

@@ -487,8 +487,14 @@ Vector<SecurityEvent> LogCollector::collectNewEvents() {
         event.source = source_name;
         event.raw_log = line;
 
+        // Устанавливаем пользователя только для bash_history, но не для другие источников
+        // Проверка корректности будет выполнена в обработчике событий
         if (source_name.find("bash_history") != string::npos) {
-            event.user = extractUsernameFromPath(log_path);
+            string username = extractUsernameFromPath(log_path);
+            // Устанавливаем только если имя пользователя корректное
+            if (!username.empty() && username != "unknown" && username != ".") {
+                event.user = username;
+            }
         }
 
         events.push_back(event);
@@ -602,8 +608,14 @@ Vector<SecurityEvent> LogCollector::readFromSpecificPath(const string& specific_
         event.source = source_name;
         event.raw_log = line;
 
+        // Устанавливаем пользователя только для bash_history, но не для другие источников
+        // Проверка корректности будет выполнена в обработчике событий
         if (source_name.find("bash_history") != string::npos) {
-            event.user = extractUsernameFromPath(specific_path);
+            string username = extractUsernameFromPath(specific_path);
+            // Устанавливаем только если имя пользователя корректное
+            if (!username.empty() && username != "unknown" && username != ".") {
+                event.user = username;
+            }
         }
 
         events.push_back(event);
@@ -1089,14 +1101,6 @@ void SIEMAgent::monitoringLoop() {
                     );
 
                     if (!processed.source.empty()) {
-                        if (processed.timestamp.empty()) {
-                            auto now = std::chrono::system_clock::now();
-                            auto time_t_now = std::chrono::system_clock::to_time_t(now);
-                            std::stringstream ss;
-                            ss << std::put_time(std::gmtime(&time_t_now), "%Y-%m-%dT%H:%M:%SZ");
-                            processed.timestamp = ss.str();
-                        }
-
                         buffer->addEvent(processed);
                     }
                 }
